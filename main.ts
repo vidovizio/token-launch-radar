@@ -8,7 +8,7 @@ const MAX_BOARD_BYTES = 8 * 1024 * 1024;
 const ROOT = dirname(fileURLToPath(import.meta.url));
 
 function argumentsFrom(argv: string[]): { input: string; output: string } {
-  let input = "";
+  let input = join(process.env.MAKEFUN_INPUT_DIR || "/input", "snapshot.json");
   let output = process.env.MAKEFUN_OUTPUT_DIR || "/output";
   for (let index = 0; index < argv.length; index += 1) {
     const arg = argv[index];
@@ -22,7 +22,6 @@ function argumentsFrom(argv: string[]): { input: string; output: string } {
       throw new Error(`Unknown argument: ${arg}`);
     }
   }
-  if (!input) throw new Error("Missing required --input path");
   return { input: resolve(input), output: resolve(output) };
 }
 
