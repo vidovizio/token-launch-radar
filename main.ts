@@ -59,6 +59,7 @@ async function run(): Promise<void> {
     watchlist: snapshot.watchlist,
     board_size: model.rows.length,
     global_multiple: model.global_multiple,
+    validation: model.validation,
     rows: model.rows,
     live: model.live,
   };
@@ -88,6 +89,14 @@ async function run(): Promise<void> {
     dashboard: { max_files: 400, max_bytes: 4_194_304 },
   });
   await writeFile(join(output, "dossier.json"), dossier);
+  const validation = model.validation;
+  process.stdout.write(
+    `Model validation: ${validation.peer_count} peer records (${validation.scored_peer_count} scored, ` +
+    `${validation.unscorable_peer_count} unscorable); k=${validation.chosen_k}, growth weight=${validation.chosen_growth_weight}; ` +
+    `median |log10 error|=${validation.median_abs_log10_error.toFixed(4)}; ` +
+    `within 2x=${(validation.within_2x_share * 100).toFixed(1)}%; ` +
+    `within 5x=${(validation.within_5x_share * 100).toFixed(1)}%.\n`,
+  );
 }
 
 try {

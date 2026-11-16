@@ -43,9 +43,22 @@ type PeerStats = {
   p75: number;
 };
 
+export type ModelValidation = {
+  peer_count: number;
+  scored_peer_count: number;
+  unscorable_peer_count: number;
+  chosen_k: number;
+  chosen_growth_weight: number;
+  median_abs_log10_error: number;
+  within_2x_share: number;
+  within_5x_share: number;
+};
+
 const EXCLUDED_CATEGORIES = new Set([
   "bridge", "canonical bridge", "liquid staking", "liquid restaking", "restaked btc",
 ]);
+const SHRINKAGE_GRID = [0, 1, 2, 4, 8, 16, 32];
+const GROWTH_WEIGHT_GRID = [0, 0.15, 0.35, 0.5];
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === "object" && !Array.isArray(value);
@@ -133,10 +146,11 @@ function categoryName(category: string | null): string {
   return category?.trim() || "Uncategorized";
 }
 
-function getPeerStats(protocols: Protocol[]): { global: PeerStats; categories: Map<string, PeerStats> } {
+function getPeerStats(protocols: Protocol[], excludedSlug?: string): { global: PeerStats; categories: Map<string, PeerStats> } {
   const ratios = new Map<string, number[]>();
   const raw: Array<{ category: string; ratio: number }> = [];
   for (const protocol of protocols) {
+    if (protocol.slug === excludedSlug) continue;
     if (protocol.mcap_usd === null || protocol.mcap_usd === 0 || protocol.tvl_usd <= 0) continue;
     const ratio = protocol.mcap_usd / protocol.tvl_usd;
     if (!Number.isFinite(ratio)) continue;
@@ -265,11 +279,94 @@ function dollars(value: number): number {
   return Math.max(1, Math.round(value));
 }
 
+function growthFactor(change: number | null, weight: number): number {
+  return Math.max(0.5, 1 + weight * (Math.max(-60, Math.min(150, change ?? 0)) / 100));
+}
+
+function maturityFactor(age: number | null): number {
+  return 0.65 + 0.35 * Math.min(age ?? 365, 1095) / 1095;
+}
+
+function shrunkMultiple(peers: PeerStats | undefined, global: PeerStats, k: number, field: "median" | "p25" | "p75"): number {
+  if (!peers || peers.count === 0 || k === 0) return peers && peers.count > 0
+    ? peers[field]
+    : global[field];
+  return (peers.count * peers[field] + k * global[field]) / (peers.count + k);
+}
+
+function fitModel(protocols: Protocol[], asOf: string): {
+  k: number;
+  growthWeight: number;
+  validation: ModelValidation;
+} {
+  const peers = protocols.filter((protocol) =>
+    protocol.mcap_usd !== null && protocol.mcap_usd !== 0 && protocol.tvl_usd > 0);
+  if (peers.length === 0) throw new Error("Cannot fit model: no tokenized protocols with positive TVL");
+
+  const folds = peers.map((protocol) => ({
+    protocol,
+    stats: getPeerStats(protocols, protocol.slug),
+    age: ageDays(protocol.listed_at, asOf),
+  }));
+  const scoredPeerCount = folds.filter(({ protocol }) => protocol.mcap_usd !== null && protocol.mcap_usd > 0).length;
+  if (scoredPeerCount === 0) throw new Error("Cannot fit model: no tokenized protocols with positive market cap");
+  const foldError = (fold: typeof folds[number], k: number, growthWeight: number): number | null => {
+    const { protocol, stats, age } = fold;
+    const multiple = shrunkMultiple(
+      stats.categories.get(categoryName(protocol.category)),
+      stats.global,
+      k,
+      "median",
+    );
+    const predicted = dollars(
+      protocol.tvl_usd * multiple * growthFactor(protocol.change_7d, growthWeight) * maturityFactor(age),
+    );
+    return protocol.mcap_usd !== null && protocol.mcap_usd > 0
+      ? Math.abs(Math.log10(predicted / protocol.mcap_usd))
+      : null;
+  };
+  let best: { k: number; growthWeight: number; medianError: number } | null = null;
+  for (const k of SHRINKAGE_GRID) {
+    for (const growthWeight of GROWTH_WEIGHT_GRID) {
+      const errors = folds
+        .map((fold) => foldError(fold, k, growthWeight))
+        .filter((error): error is number => error !== null);
+      const medianError = median(errors);
+      if (!best || medianError < best.medianError ||
+          (medianError === best.medianError &&
+            (k < best.k || (k === best.k && growthWeight < best.growthWeight)))) {
+        best = { k, growthWeight, medianError };
+      }
+    }
+  }
+  if (!best) throw new Error("Cannot fit model: parameter grid is empty");
+
+  const errors = folds
+    .map((fold) => foldError(fold, best!.k, best!.growthWeight))
+    .filter((error): error is number => error !== null);
+  return {
+    k: best.k,
+    growthWeight: best.growthWeight,
+    validation: {
+      peer_count: peers.length,
+      scored_peer_count: scoredPeerCount,
+      unscorable_peer_count: peers.length - scoredPeerCount,
+      chosen_k: best.k,
+      chosen_growth_weight: best.growthWeight,
+      median_abs_log10_error: best.medianError,
+      within_2x_share: errors.filter((error) => error <= Math.log10(2)).length / errors.length,
+      within_5x_share: errors.filter((error) => error <= Math.log10(5)).length / errors.length,
+    },
+  };
+}
+
 export function buildModel(snapshot: Snapshot): {
   rows: BoardRow[];
   live: Array<{ slug: string; name: string; category: string; chains: string[]; tvl_usd: number; mcap_usd: number }>;
   global_multiple: number;
+  validation: ModelValidation;
 } {
+  const fit = fitModel(snapshot.protocols, snapshot.as_of);
   const peerStats = getPeerStats(snapshot.protocols);
   const exchangeNames = [...new Set(snapshot.protocols
     .filter((protocol) => categoryName(protocol.category).toLowerCase() === "cex")
@@ -279,18 +376,12 @@ export function buildModel(snapshot: Snapshot): {
     const category = categoryName(protocol.category);
     const peers = peerStats.categories.get(category);
     const count = peers?.count ?? 0;
-    const multiple = peers
-      ? (count * peers.median + 4 * peerStats.global.median) / (count + 4)
-      : peerStats.global.median;
-    const lowMultiple = peers
-      ? (count * peers.p25 + 4 * peerStats.global.p25) / (count + 4)
-      : peerStats.global.p25;
-    const highMultiple = peers
-      ? (count * peers.p75 + 4 * peerStats.global.p75) / (count + 4)
-      : peerStats.global.p75;
-    const growth = Math.max(0.5, 1 + 0.35 * (Math.max(-60, Math.min(150, protocol.change_7d ?? 0)) / 100));
+    const multiple = shrunkMultiple(peers, peerStats.global, fit.k, "median");
+    const lowMultiple = shrunkMultiple(peers, peerStats.global, fit.k, "p25");
+    const highMultiple = shrunkMultiple(peers, peerStats.global, fit.k, "p75");
+    const growth = growthFactor(protocol.change_7d, fit.growthWeight);
     const age = ageDays(protocol.listed_at, snapshot.as_of);
-    const maturity = 0.65 + 0.35 * Math.min(age ?? 365, 1095) / 1095;
+    const maturity = maturityFactor(age);
     const factor = protocol.tvl_usd * growth * maturity;
     return {
       protocol,
@@ -335,7 +426,7 @@ export function buildModel(snapshot: Snapshot): {
       mcap_usd: protocol.mcap_usd,
     }))
     .sort((a, b) => b.mcap_usd - a.mcap_usd || (a.slug < b.slug ? -1 : a.slug > b.slug ? 1 : 0));
-  return { rows, live, global_multiple: peerStats.global.median };
+  return { rows, live, global_multiple: peerStats.global.median, validation: fit.validation };
 }
 
 export function boardIssue(rows: BoardRow[], watchlist: string[]): string | null {

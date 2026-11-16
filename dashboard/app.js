@@ -59,6 +59,14 @@
   elements.watchlist.textContent = new Intl.NumberFormat("en-US").format(data.watchlist_size);
   elements.board.textContent = new Intl.NumberFormat("en-US").format(data.board_size);
   elements.global.textContent = `${data.global_multiple.toFixed(2)}×`;
+  document.getElementById("shrinkage-k").textContent = data.validation.chosen_k;
+  document.getElementById("growth-weight").textContent = data.validation.chosen_growth_weight;
+  document.getElementById("validation-results").textContent =
+    `${data.validation.peer_count} peer records (${data.validation.scored_peer_count} scored) · ` +
+    `k = ${data.validation.chosen_k} · growth weight = ${data.validation.chosen_growth_weight} · ` +
+    `median |log10 error| = ${data.validation.median_abs_log10_error.toFixed(4)} · ` +
+    `within 2× = ${(data.validation.within_2x_share * 100).toFixed(1)}% · ` +
+    `within 5× = ${(data.validation.within_5x_share * 100).toFixed(1)}%.`;
 
   function addOptions(select, values) {
     [...new Set(values)].sort((a, b) => a.localeCompare(b)).forEach((value) => {
