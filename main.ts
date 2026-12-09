@@ -1,4 +1,4 @@
-import { cp, mkdir, readFile, readdir, writeFile } from "node:fs/promises";
+import { cp, mkdir, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { boardIssue, buildModel, parseSnapshot } from "./lib/model.ts";
@@ -71,6 +71,7 @@ async function run(): Promise<void> {
 
   const dashboardSource = join(ROOT, "dashboard");
   await mkdir(dashboardSource, { recursive: true });
+  await rm(join(output, "dashboard"), { recursive: true, force: true });
   await cp(dashboardSource, join(output, "dashboard"), { recursive: true, force: true });
 
   const screenshotsSource = join(ROOT, "screenshots");
@@ -80,6 +81,7 @@ async function run(): Promise<void> {
     process.exitCode = 1;
     return;
   }
+  await rm(join(output, "screenshots"), { recursive: true, force: true });
   await cp(screenshotsSource, join(output, "screenshots"), { recursive: true, force: true });
 
   const { buildDossier } = await import("./vendor/makefun-board.ts");

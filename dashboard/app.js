@@ -30,6 +30,14 @@
   let sortKey = "implied_value_usd";
   let sortDirection = -1;
 
+  // Query param support for screenshots: ?watch=1 to show watchlist only, ?detail=slug to open detail
+  try {
+    const params = new URLSearchParams(window.location.search);
+    if (params.get("watch") === "1") elements.watchOnly.checked = true;
+    const detailSlug = params.get("detail");
+    if (detailSlug) window.location.hash = detailSlug;
+  } catch {}
+
   const dollars = (value) => {
     if (value === null || value === undefined || !Number.isFinite(value)) return "—";
     return new Intl.NumberFormat("en-US", {
