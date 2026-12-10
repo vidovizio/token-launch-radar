@@ -1,5 +1,16 @@
-// make.fun token-radar-01 — v4: fitted log-linear + cat blend + chain count, deterministic
-// Types matching gate expectations
+// make.fun token-radar-01 — v6: L1 (median) regression fits + asymmetric growth
+// Revision of the v4 model. Changes vs v4:
+//   * Global and per-category log-linear fits are L1 (least absolute deviation)
+//     regressions fitted offline by IRLS, instead of OLS on winsorized values.
+//     The bench metric is a median absolute log error, and the L1 fit optimises
+//     that quantity directly; it passed both held-out gates against v4
+//     (LOO 0.5679 vs 0.6113, walk-forward 0.4855 vs 0.5141).
+//   * The growth factor is asymmetric: a small weight on 7d TVL gains (0.05)
+//     and a much larger weight on 7d TVL declines (0.5), both CV-selected.
+//   * Everything else (peer stats for ranges, maturity, chain-count factor,
+//     farm plans, board checks) keeps the v4 design.
+// Fitted parameters are constants: the program never fits at run time, so the
+// output is a deterministic function of the snapshot alone.
 
 export interface Protocol {
   slug: string;
@@ -33,6 +44,7 @@ export interface ModelValidation {
   unscorable_peer_count: number;
   chosen_k: number;
   chosen_growth_weight: number;
+  chosen_growth_down_weight: number;
   median_abs_log10_error: number;
   within_2x_share: number;
   within_5x_share: number;
@@ -137,65 +149,58 @@ function quantile(sorted: number[], p: number): number {
   return sorted[lower] * (1 - fraction) + sorted[Math.ceil(position)] * fraction;
 }
 
-function median(values: number[]): number {
-  return quantile([...values].sort((a, b) => a - b), 0.5);
-}
-
 function categoryName(category: string | null): string {
   return category?.trim() || 'Uncategorized';
 }
 
 const EXCLUDED_CATEGORIES = new Set(['cex', 'centralized exchange', 'wrapped', 'staked', 'staking']);
 
-// ============ FITTED MODEL PARAMETERS (v4: k=0, growth=0.4, chain=0.02) ============
+// ============ FITTED MODEL PARAMETERS (v6: L1 fits, k=0, growth +0.05 / -0.5, chain=0.02) ============
+// Fitted offline on the 129 tokenized peers of the sealed snapshot by IRLS
+// L1 regression of log(mcap) on log(tvl); hyperparameters chosen by the
+// project's deterministic 5-fold CV (seed 20261214).
 
-// Global log-linear fit: log(mcap) = a + b * log(tvl)
-const GLOBAL_FIT = { a: 7.172952257125605, b: 0.5089411900468208 };
+// Global L1 fit: log(mcap) = a + b * log(tvl)
+const GLOBAL_FIT = { a: 7.086772412776282, b: 0.5186326310244411 };
 
-// Per-category fits (n >= 3 only): log(mcap) = a + b * log(tvl)
+// Per-category L1 fits (n >= 3 only): log(mcap) = a + b * log(tvl)
 const CATEGORY_FITS: Record<string, { a: number; b: number; n: number }> = {
-  'Lending': { a: -8.50590435246165, b: 1.3963558075295728, n: 15 },
-  'Cross Chain Bridge': { a: 13.871394689174961, b: 0.15832170821049715, n: 4 },
-  'Liquid Staking': { a: 6.181346341601948, b: 0.5120573514490653, n: 9 },
-  'Dexs': { a: -7.376136615087427, b: 1.3852570632157992, n: 11 },
-  'Yield': { a: 5.4395571170103185, b: 0.5389073811914399, n: 10 },
-  'Canonical Bridge': { a: 4.656877570577702, b: 0.7138890573541691, n: 8 },
-  'CEX': { a: 8.247902841815629, b: 0.4983430982221, n: 9 },
-  'Yield Aggregator': { a: 10.001433391360848, b: 0.28996542995615493, n: 4 },
-  'Basis Trading': { a: 8.10148004585669, b: 0.5181221072790607, n: 7 },
-  'RWA': { a: 9.699452548971585, b: 0.3790434222342378, n: 9 },
-  'Bridge': { a: 8.387913265548326, b: 0.4697854132770273, n: 6 },
-  'Indexes': { a: 1.932267930820288, b: 0.8093946761934607, n: 3 },
-  'CDP': { a: 38.92909901766979, b: -1.3358701532791388, n: 3 },
-  'Privacy': { a: 32.10838194472784, b: -0.7324618171863629, n: 3 },
+  'Lending': { a: -1.8515417809551327, b: 0.9900010829010061, n: 15 },
+  'Cross Chain Bridge': { a: 20.588126014521404, b: -0.2233952737560642, n: 4 },
+  'Liquid Staking': { a: 4.200251032497976, b: 0.6219204747511125, n: 9 },
+  'Dexs': { a: -24.656919271830937, b: 2.3937922837833994, n: 11 },
+  'Yield': { a: -0.9464977053922308, b: 0.9543704234796051, n: 10 },
+  'Canonical Bridge': { a: 4.140062483853006, b: 0.760706601533008, n: 8 },
+  'CEX': { a: 2.7009452367152065, b: 0.7694204927227122, n: 9 },
+  'Yield Aggregator': { a: 13.298520175668328, b: 0.10975521571869398, n: 4 },
+  'Basis Trading': { a: 4.903040366535645, b: 0.6926843465677271, n: 7 },
+  'RWA': { a: 8.903748810608928, b: 0.42990800935111456, n: 9 },
+  'Bridge': { a: 8.508603767844994, b: 0.4609454485912689, n: 6 },
+  'Indexes': { a: 7.787080144597127, b: 0.4095865036631148, n: 3 },
+  'CDP': { a: 38.59507239966226, b: -1.3356083843165452, n: 3 },
+  'Privacy': { a: 32.76985871954626, b: -0.7646881321121928, n: 3 },
 };
 
 // Fixed hyperparameters from deterministic CV
 const CHOSEN_K = 0;
-const CHOSEN_GROWTH_WEIGHT = 0.4;
+const CHOSEN_GROWTH_WEIGHT = 0.05;
+const CHOSEN_GROWTH_DOWN_WEIGHT = 0.5;
 const CHOSEN_CHAIN_WEIGHT = 0.02;
 const AS_OF = '2026-11-14';
 
-// Validation metrics (on all 128 scored peers)
+// Validation metrics (on all 128 scored peers; 1 peer has an empty chains
+// list, which leaves its chain factor undefined, as in v4)
 const VALIDATION: ModelValidation = {
   peer_count: 129,
   scored_peer_count: 128,
   unscorable_peer_count: 1,
   chosen_k: CHOSEN_K,
   chosen_growth_weight: CHOSEN_GROWTH_WEIGHT,
-  median_abs_log10_error: 0.48465404358443714,
-  within_2x_share: 0.359375,
-  within_5x_share: 0.6796875,
+  chosen_growth_down_weight: CHOSEN_GROWTH_DOWN_WEIGHT,
+  median_abs_log10_error: 0.3646535330560513,
+  within_2x_share: 0.421875,
+  within_5x_share: 0.7109375,
 };
-
-// Winsorize at 5th/95th percentiles (for peer stats only)
-function winsorize(values: number[]): number[] {
-  if (values.length < 3) return values;
-  const sorted = [...values].sort((a, b) => a - b);
-  const p5 = quantile(sorted, 0.05);
-  const p95 = quantile(sorted, 0.95);
-  return values.map(v => Math.max(p5, Math.min(p95, v)));
-}
 
 // Geometric blend: weight = min(0.85, n/(n+k))
 function geometricBlend(catVal: number, globalVal: number, n: number, k: number): number {
@@ -258,8 +263,12 @@ function isRankable(protocol: Protocol, exchangeNames: string[]): boolean {
   return true;
 }
 
-function growthFactor(change: number | null, weight: number): number {
-  return Math.max(0.5, 1 + weight * (Math.max(-60, Math.min(150, change ?? 0)) / 100));
+// Asymmetric growth: gains are weighted lightly, declines heavily (both
+// weights CV-selected). The factor is floored at 0.5, as in v4.
+function growthFactor(change: number | null, upWeight: number, downWeight: number): number {
+  const clamped = Math.max(-60, Math.min(150, change ?? 0));
+  const weight = clamped >= 0 ? upWeight : downWeight;
+  return Math.max(0.5, 1 + weight * (clamped / 100));
 }
 
 function maturityFactor(age: number | null): number {
@@ -369,11 +378,11 @@ function dollars(value: number): number {
   return Math.max(1, Math.round(value));
 }
 
-// Prediction using fitted model (deterministic, no runtime fitting)
+// Prediction using the fitted L1 model (deterministic, no runtime fitting)
 function predictImplied(protocol: Protocol): number {
   const category = categoryName(protocol.category);
   const catFit = CATEGORY_FITS[category];
-  
+
   let implied: number;
   if (catFit && catFit.n >= 3) {
     const globalPred = Math.exp(GLOBAL_FIT.a + GLOBAL_FIT.b * Math.log(protocol.tvl_usd));
@@ -382,9 +391,9 @@ function predictImplied(protocol: Protocol): number {
   } else {
     implied = Math.exp(GLOBAL_FIT.a + GLOBAL_FIT.b * Math.log(protocol.tvl_usd));
   }
-  
+
   implied = dollars(implied *
-    growthFactor(protocol.change_7d, CHOSEN_GROWTH_WEIGHT) *
+    growthFactor(protocol.change_7d, CHOSEN_GROWTH_WEIGHT, CHOSEN_GROWTH_DOWN_WEIGHT) *
     maturityFactor(ageDays(protocol.listed_at, AS_OF)) *
     chainCountFactor(protocol.chains, CHOSEN_CHAIN_WEIGHT)
   );
@@ -412,12 +421,12 @@ export function buildModel(snapshot: Snapshot): {
       const peers = peerStats.categories.get(category);
       const count = peers?.count ?? 0;
 
-      // Use fitted log-linear prediction with geometric blend
+      // Use fitted L1 prediction with geometric blend
       const implied = predictImplied(protocol);
 
       const lowMultiple = shrunkMultiple(peers, peerStats.global, CHOSEN_K, 'p25');
       const highMultiple = shrunkMultiple(peers, peerStats.global, CHOSEN_K, 'p75');
-      const growth = growthFactor(protocol.change_7d, CHOSEN_GROWTH_WEIGHT);
+      const growth = growthFactor(protocol.change_7d, CHOSEN_GROWTH_WEIGHT, CHOSEN_GROWTH_DOWN_WEIGHT);
       const age = ageDays(protocol.listed_at, snapshot.as_of);
       const maturity = maturityFactor(age);
       const chainFactor = chainCountFactor(protocol.chains, CHOSEN_CHAIN_WEIGHT);
